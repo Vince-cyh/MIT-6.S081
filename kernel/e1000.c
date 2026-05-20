@@ -90,35 +90,76 @@ e1000_init(uint32 *xregs)
   regs[E1000_IMS] = (1 << 7); // RXDW -- Receiver Descriptor Write Back
 }
 
+// Buffer pointers for TX ring to know what to free
+static char *tx_buffers[TX_RING_SIZE];
+
 int
 e1000_transmit(char *buf, int len)
 {
-  //
-  // Your code here.
-  //
-  // buf contains an ethernet frame; program it into
-  // the TX descriptor ring so that the e1000 sends it. Stash
-  // a pointer so that it can be freed after send completes.
-  //
-  // return 0 on success.
-  // return -1 on failure (e.g., there is no descriptor available)
-  // so that the caller knows to free buf.
-  //
-
+  acquire(&e1000_lock);
   
+  uint32 tdt = regs[E1000_TDT];
+  struct tx_desc *desc = &tx_ring[tdt];
+  
+  // Check if the descriptor is available (DD bit set)
+  if(!(desc->status & E1000_TXD_STAT_DD)){
+    release(&e1000_lock);
+    return -1;
+  }
+  
+  // Free previous buffer if any
+  if(tx_buffers[tdt])
+    kfree(tx_buffers[tdt]);
+  
+  // Stash the buffer pointer
+  tx_buffers[tdt] = buf;
+  
+  // Set up the descriptor
+  desc->addr = (uint64)buf;
+  desc->length = len;
+  desc->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  desc->status = 0;
+  
+  // Advance the tail
+  regs[E1000_TDT] = (tdt + 1) % TX_RING_SIZE;
+  
+  release(&e1000_lock);
   return 0;
 }
 
 static void
 e1000_recv(void)
 {
-  //
-  // Your code here.
-  //
-  // Check for packets that have arrived from the e1000
-  // Create and deliver a buf for each packet (using net_rx()).
-  //
-
+  while(1){
+    uint32 rdt = regs[E1000_RDT];
+    uint32 next = (rdt + 1) % RX_RING_SIZE;
+    struct rx_desc *desc = &rx_ring[next];
+    
+    // Check if the next descriptor has a packet
+    if(!(desc->status & E1000_RXD_STAT_DD))
+      break;
+    
+    // Allocate a new buffer for the descriptor
+    char *buf = kalloc();
+    if(buf == 0)
+      break;
+    
+    // Get the packet from the descriptor
+    uint64 pkt_addr = desc->addr;
+    int pkt_len = desc->length;
+    
+    // Deliver the received packet to the network stack
+    // We need to copy the data since we'll replace the buffer
+    char *pkt = (char*)pkt_addr;
+    net_rx(pkt, pkt_len);
+    
+    // Replace the buffer in the descriptor
+    desc->addr = (uint64)buf;
+    desc->status = 0;
+    
+    // Advance the tail
+    regs[E1000_RDT] = next;
+  }
 }
 
 void

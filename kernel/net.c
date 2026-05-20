@@ -19,10 +19,28 @@ static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
 
+#define NSOCK 16
+
+struct sock {
+  int inuse;
+  uint16 port;
+  char buf[2048];
+  int buflen;
+  uint32 src_ip;
+  uint16 src_port;
+  struct spinlock lock;
+};
+
+static struct sock socks[NSOCK];
+
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  for(int i = 0; i < NSOCK; i++){
+    memset(&socks[i], 0, sizeof(socks[i]));
+    initlock(&socks[i].lock, "sock");
+  }
 }
 
 
@@ -34,10 +52,26 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
-
+  int port;
+  argint(0, &port);
+  
+  acquire(&netlock);
+  for(int i = 0; i < NSOCK; i++){
+    if(socks[i].inuse && socks[i].port == port){
+      release(&netlock);
+      return -1;
+    }
+  }
+  for(int i = 0; i < NSOCK; i++){
+    if(!socks[i].inuse){
+      socks[i].inuse = 1;
+      socks[i].port = port;
+      socks[i].buflen = 0;
+      release(&netlock);
+      return 0;
+    }
+  }
+  release(&netlock);
   return -1;
 }
 
@@ -74,10 +108,70 @@ sys_unbind(void)
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  int dport;
+  uint64 src_addr;
+  uint64 sport_addr;
+  uint64 buf_addr;
+  int maxlen;
+  
+  argint(0, &dport);
+  argaddr(1, &src_addr);
+  argaddr(2, &sport_addr);
+  argaddr(3, &buf_addr);
+  argint(4, &maxlen);
+  
+  struct proc *p = myproc();
+  
+  // Find the socket for this port
+  struct sock *s = 0;
+  acquire(&netlock);
+  for(int i = 0; i < NSOCK; i++){
+    if(socks[i].inuse && socks[i].port == dport){
+      s = &socks[i];
+      break;
+    }
+  }
+  release(&netlock);
+  
+  if(s == 0)
+    return -1;
+  
+  // Wait for a packet
+  while(1){
+    acquire(&s->lock);
+    if(s->buflen > 0)
+      break;
+    release(&s->lock);
+    if(killed(p))
+      return -1;
+    yield();
+  }
+  
+  // Copy data to user
+  int len = s->buflen;
+  if(len > maxlen)
+    len = maxlen;
+  
+  uint32 src = htonl(s->src_ip);
+  uint16 sport = htons(s->src_port);
+  
+  if(copyout(p->pagetable, src_addr, (char*)&src, sizeof(src)) < 0){
+    release(&s->lock);
+    return -1;
+  }
+  if(copyout(p->pagetable, sport_addr, (char*)&sport, sizeof(sport)) < 0){
+    release(&s->lock);
+    return -1;
+  }
+  if(copyout(p->pagetable, buf_addr, s->buf, len) < 0){
+    release(&s->lock);
+    return -1;
+  }
+  
+  s->buflen = 0;
+  release(&s->lock);
+  
+  return len;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -188,10 +282,50 @@ ip_rx(char *buf, int len)
     printf("ip_rx: received an IP packet\n");
   seen_ip = 1;
 
-  //
-  // Your code here.
-  //
+  struct eth *eth = (struct eth *)buf;
+  struct ip *iph = (struct ip *)(eth + 1);
   
+  if(iph->ip_p != IPPROTO_UDP){
+    kfree(buf);
+    return;
+  }
+  
+  struct udp *udph = (struct udp *)(iph + 1);
+  uint16 dport = ntohs(udph->dport);
+  int payload_len = ntohs(udph->ulen) - sizeof(struct udp);
+  if(payload_len < 0)
+    payload_len = 0;
+  
+  // Find socket for this port
+  acquire(&netlock);
+  struct sock *s = 0;
+  for(int i = 0; i < NSOCK; i++){
+    if(socks[i].inuse && socks[i].port == dport){
+      s = &socks[i];
+      break;
+    }
+  }
+  release(&netlock);
+  
+  if(s == 0){
+    kfree(buf);
+    return;
+  }
+  
+  // Store packet data in socket buffer
+  acquire(&s->lock);
+  if(s->buflen == 0){ // Only store if buffer is empty
+    s->src_ip = iph->ip_src;
+    s->src_port = udph->sport;
+    char *payload = (char *)(udph + 1);
+    if(payload_len > (int)sizeof(s->buf))
+      payload_len = sizeof(s->buf);
+    memmove(s->buf, payload, payload_len);
+    s->buflen = payload_len;
+  }
+  release(&s->lock);
+  
+  kfree(buf);
 }
 
 //
