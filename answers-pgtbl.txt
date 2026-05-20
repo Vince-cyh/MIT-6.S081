@@ -1,0 +1,1 @@
+Q1: The USYSCALL page is mapped at USYSCALL address (below TRAPFRAME). The kernel writes the process PID into the usyscall struct on this page during allocproc(). The user process reads it directly via ugetpid() without a system call, avoiding the overhead of entering kernel mode.
