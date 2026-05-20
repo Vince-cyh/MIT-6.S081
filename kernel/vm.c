@@ -359,8 +359,28 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
     pte = walk(pagetable, va0, 0);
     // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
+    // but allow COW pages (they will be handled by cow_fault)
+    if((*pte & PTE_W) == 0 && (*pte & PTE_COW) == 0)
       return -1;
+
+    // Handle COW page fault for copyout
+    if((*pte & PTE_COW) != 0){
+      uint64 pa = PTE2PA(*pte);
+      char *mem;
+      if(decref(pa) > 0) {
+        // Still referenced, allocate new page
+        mem = kalloc();
+        if(mem == 0) return -1;
+        memmove(mem, (char*)pa, PGSIZE);
+        *pte = PA2PTE((uint64)mem) | ((*pte & PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W);
+      } else {
+        // Last reference, just make writable
+        *pte = (*pte & ~PTE_COW) | PTE_W;
+        mem = (char*)pa;
+      }
+      sfence_vma();
+      pa0 = PTE2PA(*pte);
+    }
       
     n = PGSIZE - (dstva - va0);
     if(n > len)

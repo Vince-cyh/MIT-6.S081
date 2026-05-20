@@ -68,9 +68,35 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else if((r_scause() == 15 || r_scause() == 13) &&
-            vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
-    // page fault on lazily-allocated page
+  } else if(r_scause() == 15 || r_scause() == 13) {
+    // Page fault - check for COW
+    uint64 va = r_stval();
+    pte_t *pte = walk(p->pagetable, va, 0);
+    if(pte != 0 && (*pte & PTE_V) != 0 && (*pte & PTE_COW) != 0) {
+      // COW page fault
+      uint64 pa = PTE2PA(*pte);
+      char *mem;
+      if(decref(pa) > 0) {
+        // Still referenced, allocate new page
+        mem = kalloc();
+        if(mem == 0) {
+          setkilled(p);
+        } else {
+          memmove(mem, (char*)pa, PGSIZE);
+          *pte = PA2PTE((uint64)mem) | ((*pte & PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W);
+        }
+      } else {
+        // Last reference, just make writable
+        *pte = (*pte & ~PTE_COW) | PTE_W;
+      }
+      sfence_vma();
+    } else if(vmfault(p->pagetable, va, (r_scause() == 13)? 1 : 0) != 0) {
+      // page fault on lazily-allocated page
+    } else {
+      printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+      printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+      setkilled(p);
+    }
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

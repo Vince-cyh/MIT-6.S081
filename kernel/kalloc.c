@@ -23,10 +23,43 @@ struct {
   struct run *freelist;
 } kmem;
 
+// Reference counting for COW
+struct spinlock reflock;
+int refcount[(PHYSTOP - KERNBASE) / PGSIZE];
+
+#define PA_TO_IDX(pa) (((uint64)(pa) - KERNBASE) >> PGSHIFT)
+
+void
+refinit(void)
+{
+  initlock(&reflock, "refcount");
+  memset(refcount, 0, sizeof(refcount));
+}
+
+void
+incref(uint64 pa)
+{
+  acquire(&reflock);
+  refcount[PA_TO_IDX(pa)]++;
+  release(&reflock);
+}
+
+// Decrement reference count and return new count
+int
+decref(uint64 pa)
+{
+  int c;
+  acquire(&reflock);
+  c = --refcount[PA_TO_IDX(pa)];
+  release(&reflock);
+  return c;
+}
+
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+  refinit();
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -50,6 +83,16 @@ kfree(void *pa)
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
+
+  // If refcount > 0, decrement and only free when it reaches 0.
+  acquire(&reflock);
+  if(refcount[PA_TO_IDX((uint64)pa)] > 0) {
+    if(--refcount[PA_TO_IDX((uint64)pa)] > 0) {
+      release(&reflock);
+      return;
+    }
+  }
+  release(&reflock);
 
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
@@ -76,7 +119,9 @@ kalloc(void)
     kmem.freelist = r->next;
   release(&kmem.lock);
 
-  if(r)
+  if(r){
     memset((char*)r, 5, PGSIZE); // fill with junk
+    incref((uint64)r);
+  }
   return (void*)r;
 }
