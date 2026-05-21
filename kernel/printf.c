@@ -144,6 +144,21 @@ panic(char *s)
     ;
 }
 
+
+void
+backtrace(void)
+{
+  uint64 fp = r_fp();
+  printf("backtrace:\n");
+  while(fp != 0) {
+    uint64 ra = *(uint64*)(fp - 8);
+    uint64 prev_fp = *(uint64*)(fp - 16);
+    printf("%p\n", ra);
+    if(prev_fp == 0)
+      break;
+    fp = prev_fp;
+  }
+}
 void
 printfinit(void)
 {

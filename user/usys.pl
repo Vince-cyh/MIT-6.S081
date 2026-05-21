@@ -42,3 +42,6 @@ entry("getpid");
 entry("sbrk");
 entry("pause");
 entry("uptime");
+entry("backtrace");
+entry("sigalarm");
+entry("sigreturn");
