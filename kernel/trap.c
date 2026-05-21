@@ -71,6 +71,48 @@ usertrap(void)
   } else if((r_scause() == 15 || r_scause() == 13) &&
             vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
     // page fault on lazily-allocated page
+  } else if(r_scause() == 15 || r_scause() == 13) {
+    // Page fault - check for VMA mapping or lazy allocation
+    uint64 va = r_stval();
+    int handled = 0;
+
+    // Check if this is a VMA page fault
+    for(int i = 0; i < NVMA; i++){
+      if(p->vmas[i].valid && va >= p->vmas[i].addr &&
+         va < p->vmas[i].addr + p->vmas[i].length){
+        // Allocate a page
+        char *mem = kalloc();
+        if(mem == 0){
+          setkilled(p);
+          break;
+        }
+        memset(mem, 0, PGSIZE);
+
+        // Read from file
+        uint off = PGROUNDDOWN(va) - p->vmas[i].addr + p->vmas[i].offset;
+        ilock(p->vmas[i].f->ip);
+        readi(p->vmas[i].f->ip, 0, (uint64)mem, off, PGSIZE);
+        iunlock(p->vmas[i].f->ip);
+
+        // Map the page with proper permissions
+        int perm = PTE_U;
+        if(p->vmas[i].prot & PROT_READ) perm |= PTE_R;
+        if(p->vmas[i].prot & PROT_WRITE) perm |= PTE_W;
+
+        if(mappages(p->pagetable, PGROUNDDOWN(va), PGSIZE, (uint64)mem, perm) != 0){
+          kfree(mem);
+          setkilled(p);
+          break;
+        }
+        handled = 1;
+        break;
+      }
+    }
+    if(!handled){
+      printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+      printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+      setkilled(p);
+    }
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

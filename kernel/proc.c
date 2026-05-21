@@ -146,6 +146,12 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  // Initialize VMA state
+  p->next_vma_addr = MAXVA - PGSIZE;  // Start mmap area below TRAMPOLINE
+  for(int i = 0; i < NVMA; i++) {
+    p->vmas[i].valid = 0;
+  }
+
   return p;
 }
 
@@ -158,6 +164,13 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+  // Close VMA files
+  for(int i = 0; i < NVMA; i++) {
+    if(p->vmas[i].valid) {
+      fileclose(p->vmas[i].f);
+      p->vmas[i].valid = 0;
+    }
+  }
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -283,6 +296,14 @@ kfork(void)
   for(i = 0; i < NOFILE; i++)
     if(p->ofile[i])
       np->ofile[i] = filedup(p->ofile[i]);
+
+  // Copy VMA mappings
+  for(i = 0; i < NVMA; i++) {
+    if(p->vmas[i].valid) {
+      np->vmas[i] = p->vmas[i];
+      filedup(np->vmas[i].f);
+    }
+  }
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));

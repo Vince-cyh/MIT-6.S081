@@ -29,6 +29,14 @@ int getpid(void);
 char* sys_sbrk(int,int);
 int pause(int);
 int uptime(void);
+
+// mmap
+#define PROT_READ  0x1
+#define PROT_WRITE 0x2
+#define MAP_SHARED  0x1
+#define MAP_PRIVATE 0x2
+void* mmap(void*, int, int, int, int, int);
+int munmap(void*, int);
 #ifdef LAB_NET
 int bind(uint16);
 int unbind(uint16);
