@@ -105,3 +105,40 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_backtrace(void)
+{
+  backtrace();
+  return 0;
+}
+
+uint64
+sys_sigalarm(void)
+{
+  int interval;
+  uint64 handler;
+  struct proc *p = myproc();
+
+  argint(0, &interval);
+  argaddr(1, &handler);
+
+  p->alarm_interval = interval;
+  p->alarm_handler = handler;
+  p->alarm_ticks = 0;
+
+  return 0;
+}
+
+uint64
+sys_sigreturn(void)
+{
+  struct proc *p = myproc();
+
+  // Restore trapframe from saved copy
+  *p->trapframe = *p->alarm_trapframe;
+  p->alarm_active = 0;
+
+  // Return the saved a0 value (important for test3)
+  return p->trapframe->a0;
+}

@@ -135,6 +135,19 @@ found:
   p->pincpu = 0;
 #endif
 
+  // Allocate alarm trapframe page.
+  if((p->alarm_trapframe = (struct trapframe *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // Initialize alarm fields
+  p->alarm_interval = 0;
+  p->alarm_handler = 0;
+  p->alarm_ticks = 0;
+  p->alarm_active = 0;
+
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if(p->pagetable == 0){
@@ -161,6 +174,9 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+  if(p->alarm_trapframe)
+    kfree((void*)p->alarm_trapframe);
+  p->alarm_trapframe = 0;
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
@@ -171,6 +187,10 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  p->alarm_interval = 0;
+  p->alarm_handler = 0;
+  p->alarm_ticks = 0;
+  p->alarm_active = 0;
   p->state = UNUSED;
 }
 
@@ -672,6 +692,22 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
   } else {
     memmove(dst, (char*)src, len);
     return 0;
+  }
+}
+
+
+// Print a stack traceback for debugging.
+void
+backtrace(void)
+{
+  printf("backtrace:
+");
+  uint64 fp = r_fp();
+  while(PGROUNDDOWN(fp) != 0) {
+    uint64 ra = *(uint64*)(fp - 8);
+    printf("%p
+", ra);
+    fp = *(uint64*)(fp - 16);
   }
 }
 
